@@ -7,7 +7,7 @@ import { join } from 'node:path';
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const BUDGET = Number(process.env.SOLVER_BUDGET ?? 0) || 185_000_000;
+const BUDGET = Number(process.env.SOLVER_BUDGET ?? 0) || 155_000_000;
 const MAXD = 8;
 const log = process.env.SOLVER_LOG ? (s) => process.stderr.write(s + '\n') : () => {};
 const T0 = process.env.SOLVER_LOG ? Date.now() : 0;
@@ -196,6 +196,12 @@ const [[TA1, FA1, SA1], [TA2, FA2, SA2]] = AX;
 log(`tables ${Date.now() - T0} ms`);
 
 // ---- search
+// the path cube as cubie arrays per axis (40 bytes each: cp co ep eo), for the inverse cube's bounds and phase-2 entry
+const X = new Int8Array(41 * 40);
+function setX(c) { for (let i = 0; i < 8; i++) { X[i] = c.cp[i]; X[8 + i] = c.co[i]; } for (let i = 0; i < 12; i++) { X[16 + i] = c.ep[i]; X[28 + i] = c.eo[i]; } }
+function stepX(pos, m) { { const M = MOVES[m], o = pos * 40, n = o + 40, mc = M.cp, mo = M.co, me = M.ep, mf = M.eo;
+  for (let i = 0; i < 8; i++) { const j = mc[i]; X[n + i] = X[o + j]; const v = X[o + 8 + j] + mo[i]; X[n + 8 + i] = v >= 3 ? v - 3 : v; }
+  for (let i = 0; i < 12; i++) { const j = me[i]; X[n + 16 + i] = X[o + 16 + j]; X[n + 28 + i] = X[o + 28 + j] ^ mf[i]; } } }
 let nodes = 0, limit = 0, best = 99, bestSeq = null, view = null;
 const path = new Int8Array(40);
 function p2(cp, ud, sp, depth, lf, pos) {
@@ -219,8 +225,7 @@ function p1(tw, fp, sl, a1, b1, c1, a2, b2, c2, togo, lf, pos) {
   if (togo === 0) {
     if (tw || fp || sl !== S0 || (pos > 0 && P2OK[path[pos - 1]])) return false;
     const room = best - 1 - pos; if (room < 0) return false;
-    let c = view.cube; for (let i = 0; i < pos; i++) c = mul(c, MOVES[path[i]]);
-    const cp = cpOf(c), ud = udOf(c), sp = spOf(c), h = Math.max(pCS[cp * 24 + sp], pES[ud * 24 + sp]);
+    const o = pos * 40, cp = rank(X.subarray(o, o + 8)), ud = rank(X.subarray(o + 16, o + 24)), sp = rank([X[o + 24] - 8, X[o + 25] - 8, X[o + 26] - 8, X[o + 27] - 8]), h = Math.max(pCS[cp * 24 + sp], pES[ud * 24 + sp]);
     for (let d = h; d <= room; d++) if (p2(cp, ud, sp, d, lf, pos)) break;
     return nodes > limit;
   }
@@ -232,7 +237,7 @@ function p1(tw, fp, sl, a1, b1, c1, a2, b2, c2, togo, lf, pos) {
     const ntw = twistMv[tw * 18 + m], nfp = flipMv[fp * 18 + m], nsl = sliceMv[sl * 18 + m];
     const h = h1(ntw, nfp, nsl); if (h > t1 || q + h >= best) continue;
     const na1 = TA1[a1 * 18 + m], nb1 = FA1[b1 * 18 + m], nc1 = SA1[c1 * 18 + m], na2 = TA2[a2 * 18 + m], nb2 = FA2[b2 * 18 + m], nc2 = SA2[c2 * 18 + m];
-    if (q + MAXD + 1 >= best && (q + h1(na1, nb1, nc1) >= best || q + h1(na2, nb2, nc2) >= best)) continue;
+    stepX(pos, m);
     path[pos] = m;
     if (p1(ntw, nfp, nsl, na1, nb1, nc1, na2, nb2, nc2, t1, f, q)) return true;
   }
@@ -250,16 +255,15 @@ function solve(cube, budget) {
     }
   }
   const lb = Math.max(...views.map((v) => h1(v.st[0], v.st[1], v.st[2])));
-  limit = Infinity; view = views[0]; // a first solution, never cut by the budget
-  for (let d1 = 0; d1 <= 20 && !bestSeq; d1++) p1(...view.st, d1, -1, 0);
   limit = budget;
   for (let d1 = 0; d1 < best && best > Math.max(14, lb) && nodes <= limit; d1++) {
     for (const v of views) {
       if (nodes > limit || best <= Math.max(14, lb)) break;
       if (h1(v.st[0], v.st[1], v.st[2]) > d1) continue;
-      view = v; p1(...v.st, d1, -1, 0);
+      view = v; setX(v.cube); p1(...v.st, d1, -1, 0);
     }
   }
+  if (!bestSeq) { limit = Infinity; view = views[0]; setX(view.cube); for (let d1 = 0; d1 <= 20 && !bestSeq; d1++) p1(...view.st, d1, -1, 0); }
   return bestSeq;
 }
 
