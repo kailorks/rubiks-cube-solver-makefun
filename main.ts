@@ -7,7 +7,7 @@ import { join } from 'node:path';
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const BUDGET = Number(process.env.SOLVER_BUDGET ?? 0) || 155_000_000;
+const BUDGET = Number(process.env.SOLVER_BUDGET ?? 0) || 190_000_000;
 const MAXD = 8;
 const log = process.env.SOLVER_LOG ? (s) => process.stderr.write(s + '\n') : () => {};
 const T0 = process.env.SOLVER_LOG ? Date.now() : 0;
@@ -153,7 +153,7 @@ for (let raw = 0; raw < 495 * 2048; raw++) {
   STAB.push(st);
 }
 const NC = REP.length;
-const P1 = new Uint8Array(NC * 2187).fill(MAXD + 1);
+let P1 = new Uint8Array(NC * 2187).fill(MAXD + 1);
 {
   const U = MAXD + 1, TT = new Uint16Array(18 * 16 * 2187);
   for (let m = 0; m < 18; m++) for (let s = 0; s < 16; s++) for (let t = 0; t < 2187; t++) TT[(m * 16 + s) * 2187 + t] = TC[twistMv[t * 18 + m] * 16 + s];
@@ -180,19 +180,28 @@ const P1 = new Uint8Array(NC * 2187).fill(MAXD + 1);
     mark = nmark;
   }
 }
-const h1 = (t, f, s) => { const x = CS[s * 2048 + f]; return P1[(x >> 4) * 2187 + TC[t * 16 + (x & 15)]]; };
+// pack to depth mod 3, 2 bits an entry: a child's depth is its parent's -1, 0 or +1, told apart by the residue
+const Q = new Uint8Array((NC * 2187 + 3) >> 2);
+{ const R = new Uint8Array(16); for (let v = 0; v < 16; v++) R[v] = v % 3; const L = P1.length; for (let i = 0, j = 0; i < L; i += 4, j++) Q[j] = R[P1[i]] | (R[P1[i + 1]] << 2) | (R[P1[i + 2]] << 4) | (R[P1[i + 3]] << 6); }
+P1 = null;
+const hm = (t, f, s) => { const x = CS[s * 2048 + f], i = (x >> 4) * 2187 + TC[t * 16 + (x & 15)]; return (Q[i >> 2] >> ((i & 3) << 1)) & 3; };
+const DEC = new Int8Array(40); for (let h = 0; h <= MAXD + 1; h++) for (let c = 0; c < 3; c++) { const b = h - 1; DEC[h * 3 + c] = b + ((c - ((b % 3) + 3) % 3 + 3) % 3); }
+function h1(t, f, s) { // exact (capped) depth by walking down to the subgroup
+  let n = 0;
+  for (;;) {
+    if (!t && !f && s === S0) return n;
+    const want = (hm(t, f, s) + 2) % 3; let m = 0;
+    for (; m < 18; m++) if (hm(twistMv[t * 18 + m], flipMv[f * 18 + m], sliceMv[s * 18 + m]) === want) break;
+    if (m === 18) return n + MAXD + 1;
+    t = twistMv[t * 18 + m]; f = flipMv[f * 18 + m]; s = sliceMv[s * 18 + m]; n++;
+  }
+}
 
 // ---- three axes: the URF-diagonal rotation
 const S3 = { cp: [0, 4, 5, 1, 3, 7, 6, 2], co: [1, 2, 1, 2, 2, 1, 2, 1], ep: [1, 8, 5, 9, 3, 11, 7, 10, 0, 4, 6, 2], eo: [1, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1] };
 const S3P = [id(), S3, mul(S3, S3)], S3I = S3P.map(inv);
 const CM = S3P.map((S, k) => MOVES.map((M) => MOVES.findIndex((X) => eq(X, mul(mul(S3I[k], M), S))))); // move m seen from axis k
 const BACK = CM.map((cm) => { const b = []; cm.forEach((j, m) => { b[j] = m; }); return b; });
-const AX = [1, 2].map((k) => {
-  const a = new Uint16Array(2187 * 18), b = new Uint16Array(2048 * 18), c = new Uint16Array(495 * 18);
-  for (let m = 0; m < 18; m++) { const j = CM[k][m]; for (let i = 0; i < 2187; i++) a[i * 18 + m] = twistMv[i * 18 + j]; for (let i = 0; i < 2048; i++) b[i * 18 + m] = flipMv[i * 18 + j]; for (let i = 0; i < 495; i++) c[i * 18 + m] = sliceMv[i * 18 + j]; }
-  return [a, b, c];
-});
-const [[TA1, FA1, SA1], [TA2, FA2, SA2]] = AX;
 log(`tables ${Date.now() - T0} ms`);
 
 // ---- search
@@ -221,7 +230,7 @@ function record(len) {
   const seq = []; for (let i = 0; i < len; i++) seq.push(BACK[view.k][path[i]]);
   bestSeq = view.inverse ? seq.reverse().map((m) => 3 * ((m / 3) | 0) + 2 - (m % 3)) : seq; best = len;
 }
-function p1(tw, fp, sl, a1, b1, c1, a2, b2, c2, togo, lf, pos) {
+function p1(tw, fp, sl, hp, togo, lf, pos) {
   if (togo === 0) {
     if (tw || fp || sl !== S0 || (pos > 0 && P2OK[path[pos - 1]])) return false;
     const room = best - 1 - pos; if (room < 0) return false;
@@ -235,11 +244,10 @@ function p1(tw, fp, sl, a1, b1, c1, a2, b2, c2, togo, lf, pos) {
     if (f === lf || f + 3 === lf) continue;
     nodes++;
     const ntw = twistMv[tw * 18 + m], nfp = flipMv[fp * 18 + m], nsl = sliceMv[sl * 18 + m];
-    const h = h1(ntw, nfp, nsl); if (h > t1 || q + h >= best) continue;
-    const na1 = TA1[a1 * 18 + m], nb1 = FA1[b1 * 18 + m], nc1 = SA1[c1 * 18 + m], na2 = TA2[a2 * 18 + m], nb2 = FA2[b2 * 18 + m], nc2 = SA2[c2 * 18 + m];
+    const h = DEC[hp * 3 + hm(ntw, nfp, nsl)]; if (h > t1 || q + h >= best) continue;
     stepX(pos, m);
     path[pos] = m;
-    if (p1(ntw, nfp, nsl, na1, nb1, nc1, na2, nb2, nc2, t1, f, q)) return true;
+    if (p1(ntw, nfp, nsl, h, t1, f, q)) return true;
   }
   return nodes > limit;
 }
@@ -251,15 +259,15 @@ function solve(cube, budget) {
     const c = mul(mul(S3I[k], cube), S3P[k]);
     for (const inverse of [false, true]) {
       const v = inverse ? inv(c) : c;
-      views.push({ cube: v, k, inverse, st: [...coords(v), ...coords(mul(mul(S3I[1], v), S3P[1])), ...coords(mul(mul(S3I[2], v), S3P[2]))] });
+      const st = coords(v); st.push(h1(...st)); views.push({ cube: v, k, inverse, st });
     }
   }
-  const lb = Math.max(...views.map((v) => h1(v.st[0], v.st[1], v.st[2])));
+  const lb = Math.max(...views.map((v) => v.st[3]));
   limit = budget;
   for (let d1 = 0; d1 < best && best > Math.max(14, lb) && nodes <= limit; d1++) {
     for (const v of views) {
       if (nodes > limit || best <= Math.max(14, lb)) break;
-      if (h1(v.st[0], v.st[1], v.st[2]) > d1) continue;
+      if (v.st[3] > d1) continue;
       view = v; setX(v.cube); p1(...v.st, d1, -1, 0);
     }
   }
